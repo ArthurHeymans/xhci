@@ -8,6 +8,7 @@
 - `registers::Doorbell` as an alias of `registers::doorbell::Doorbell`. ([#170])
 
 ### Changed
+- `XhciSupportedProtocol::header` is now a method that reads the header a dword at a time, instead of an accessor.
 - `Registers::port_register_set` now uses per-register handlers instead of whole-structure array accesses.
 - `registers::Capability` now has read-only accessors instead of read-write ones. ([#167])
 - `registers::doorbell::Register` is renamed to `registers::doorbell::Doorbell`. The former still exists, but is deprecated now. ([#167])

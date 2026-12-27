@@ -1,7 +1,7 @@
 //! xHCI Supported Protocol Capability
 
 use super::ExtendedCapability;
-use accessor::{array, single, Mapper};
+use accessor::{array, Mapper};
 use bit_field::BitField;
 use core::convert::TryInto;
 use num_derive::FromPrimitive;
@@ -13,8 +13,7 @@ pub struct XhciSupportedProtocol<M>
 where
     M: Mapper + Clone,
 {
-    /// The first 16 bytes of xHCI Supported Protocol Capability.
-    pub header: single::ReadWrite<Header, M>,
+    header: array::ReadOnly<u32, M>,
     /// Protocol Speed IDs.
     ///
     /// This field is `None` is `PSIC == 0`. Refer to 7.2.2.1.2 of the xHCI requirements
@@ -35,8 +34,8 @@ where
     ///
     /// This method panics if `base` is not aligned correctly.
     pub unsafe fn new(base: usize, mapper: M) -> Self {
-        let header: single::ReadWrite<Header, M> = single::ReadWrite::new(base, mapper.clone());
-        let len = header.read_volatile().protocol_speed_id_count();
+        let header = array::ReadOnly::new(base, 4, mapper.clone());
+        let len = read_header(&header).protocol_speed_id_count();
         let psis = if len > 0 {
             Some(array::ReadWrite::new(base + 0x10, len.into(), mapper))
         } else {
@@ -45,6 +44,17 @@ where
 
         Self { header, psis }
     }
+
+    /// Reads the first 16 bytes of xHCI Supported Protocol Capability.
+    pub fn header(&self) -> Header {
+        read_header(&self.header)
+    }
+}
+
+/// Reads the header a dword at a time. Capabilities are only 4-byte aligned, and a wider load of
+/// one faults on architectures whose device memory takes no unaligned accesses, such as AArch64.
+fn read_header<M: Mapper>(header: &array::ReadOnly<u32, M>) -> Header {
+    Header([0, 1, 2, 3].map(|i| header.read_volatile_at(i)))
 }
 impl<M> From<XhciSupportedProtocol<M>> for ExtendedCapability<M>
 where
