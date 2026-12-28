@@ -1,6 +1,7 @@
 //! Debug Capability.
 
 use super::ExtendedCapability;
+use crate::registers::register64::{self, Access64};
 use accessor::single;
 use accessor::Mapper;
 use bit_field::BitField;
@@ -19,9 +20,9 @@ where
     /// Event Ring Segment Table Size.
     pub dcerstsz: single::ReadWrite<EventRingSegmentTableSize, M>,
     /// Event Ring Segment Table Base Address.
-    pub dcerstba: single::ReadWrite<EventRingSegmentTableBaseAddress, M>,
+    pub dcerstba: register64::ReadWrite<EventRingSegmentTableBaseAddress, M>,
     /// Event Ring Dequeue Pointer.
-    pub dcerdp: single::ReadWrite<EventRingDequeuePointer, M>,
+    pub dcerdp: register64::ReadWrite<EventRingDequeuePointer, M>,
     /// Control.
     pub dcctrl: single::ReadWrite<Control, M>,
     /// Status.
@@ -29,7 +30,7 @@ where
     /// Port Status and Control.
     pub dcportsc: single::ReadWrite<PortStatusAndControl, M>,
     /// Debug Capability Context Pointer.
-    pub dccp: single::ReadWrite<ContextPointer, M>,
+    pub dccp: register64::ReadWrite<ContextPointer, M>,
     /// Device Descriptor Info Register 1.
     pub dcddi1: single::ReadWrite<DeviceDescriptorInfo1, M>,
     /// Device Descriptor Info Register 2.
@@ -56,16 +57,24 @@ where
             };
         }
 
+        // xHCI extended capabilities are only 4-byte aligned, so avoid native
+        // 64-bit access. LowHigh matches Linux's write order for DbC registers.
+        macro_rules! m64 {
+            ($offset:expr) => {
+                register64::ReadWrite::new(base + $offset, Access64::LowHigh, mapper.clone())
+            };
+        }
+
         Self {
             dcid: m!(0x00),
             dcdb: m!(0x04),
             dcerstsz: m!(0x08),
-            dcerstba: m!(0x10),
-            dcerdp: m!(0x18),
+            dcerstba: m64!(0x10),
+            dcerdp: m64!(0x18),
             dcctrl: m!(0x20),
             dcst: m!(0x24),
             dcportsc: m!(0x28),
-            dccp: m!(0x30),
+            dccp: m64!(0x30),
             dcddi1: m!(0x38),
             dcddi2: m!(0x3c),
         }
@@ -155,6 +164,16 @@ impl EventRingSegmentTableBaseAddress {
         self.0 = a;
     }
 }
+impl From<u64> for EventRingSegmentTableBaseAddress {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+impl From<EventRingSegmentTableBaseAddress> for u64 {
+    fn from(value: EventRingSegmentTableBaseAddress) -> Self {
+        value.0
+    }
+}
 impl_debug_from_methods! {
     EventRingSegmentTableBaseAddress {
         get,
@@ -195,6 +214,16 @@ impl EventRingDequeuePointer {
         );
 
         self.0.set_bits(4..=63, a.get_bits(4..=63));
+    }
+}
+impl From<u64> for EventRingDequeuePointer {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+impl From<EventRingDequeuePointer> for u64 {
+    fn from(value: EventRingDequeuePointer) -> Self {
+        value.0
     }
 }
 impl_debug_from_methods! {
@@ -324,6 +353,17 @@ impl ContextPointer {
         assert!(a.trailing_zeros()>=4,"The start address of the Debug Capability Context data structure must be 16-byte aligned.");
 
         self.0 = a;
+    }
+}
+
+impl From<u64> for ContextPointer {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+impl From<ContextPointer> for u64 {
+    fn from(value: ContextPointer) -> Self {
+        value.0
     }
 }
 

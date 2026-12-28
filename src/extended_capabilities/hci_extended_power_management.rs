@@ -1,28 +1,83 @@
 //! HCI Extended Power Management Capability.
 
 use super::ExtendedCapability;
-use accessor::{single, Mapper};
+use accessor::{array, Mapper};
 
 /// HCI Extended Power Management Capability.
-#[derive(Copy, Clone, Debug)]
-#[repr(C)]
-pub struct HciExtendedPowerManagement {
-    _id: u8,
-    _next: u8,
-    /// Power Management Capabilities.
-    pub pmc: PowerManagementCapabilities,
-    /// Power Management Control Status Register.
-    pub pmcsr: PowerManagementControlStatusRegister,
-    /// PMESR_BSE.
-    pub pmcsr_bse: PmesrBse,
-    /// Data.
-    pub data: Data,
+///
+/// Accessed a dword at a time because extended capabilities are only 4-byte aligned.
+#[derive(Debug)]
+pub struct HciExtendedPowerManagement<M>
+where
+    M: Mapper,
+{
+    dwords: array::ReadWrite<u32, M>,
 }
-impl<M> From<single::ReadWrite<HciExtendedPowerManagement, M>> for ExtendedCapability<M>
+impl<M> HciExtendedPowerManagement<M>
 where
     M: Mapper + Clone,
 {
-    fn from(h: single::ReadWrite<HciExtendedPowerManagement, M>) -> Self {
+    /// Creates an accessor to HCI Extended Power Management Capability.
+    ///
+    /// # Safety
+    ///
+    /// `base` must be the correct address to HCI Extended Power Management Capability.
+    ///
+    /// # Panics
+    ///
+    /// This method panics if `base` is not 4-byte aligned.
+    pub unsafe fn new(base: usize, mapper: M) -> Self {
+        Self {
+            dwords: array::ReadWrite::new(base, 2, mapper),
+        }
+    }
+
+    /// Reads Power Management Capabilities.
+    #[must_use]
+    pub fn pmc(&self) -> PowerManagementCapabilities {
+        PowerManagementCapabilities((self.dwords.read_volatile_at(0) >> 16) as u16)
+    }
+
+    /// Reads Power Management Control/Status Register.
+    #[must_use]
+    pub fn pmcsr(&self) -> PowerManagementControlStatusRegister {
+        PowerManagementControlStatusRegister(self.dwords.read_volatile_at(1) as u16)
+    }
+
+    /// Writes Power Management Control/Status Register (dword 1, bits 15:0).
+    ///
+    /// Forces bit 15 (`PME_Status`, RW1C) to 0 so read-modify-write sequences
+    /// cannot accidentally clear a pending event. Call [`Self::clear_pme_status`]
+    /// to clear it explicitly.
+    pub fn set_pmcsr(&mut self, pmcsr: PowerManagementControlStatusRegister) {
+        let word1 =
+            (self.dwords.read_volatile_at(1) & 0xffff_0000) | u32::from(pmcsr.0 & !(1 << 15));
+        self.dwords.write_volatile_at(1, word1);
+    }
+
+    /// Clears `PME_Status` (bit 15, RW1C) in PMCSR without altering other fields.
+    pub fn clear_pme_status(&mut self) {
+        let word1 = self.dwords.read_volatile_at(1) | (1 << 15);
+        self.dwords.write_volatile_at(1, word1);
+    }
+
+    /// Reads `PMESR_BSE`.
+    #[must_use]
+    pub fn pmcsr_bse(&self) -> PmesrBse {
+        PmesrBse((self.dwords.read_volatile_at(1) >> 16) as u8)
+    }
+
+    /// Reads Data.
+    #[must_use]
+    pub fn data(&self) -> Data {
+        Data((self.dwords.read_volatile_at(1) >> 24) as u8)
+    }
+}
+impl<M> From<HciExtendedPowerManagement<M>> for ExtendedCapability<M>
+where
+    M: Mapper + Clone,
+{
+    fn from(h: HciExtendedPowerManagement<M>) -> Self {
         ExtendedCapability::HciExtendedPowerManagementCapability(h)
     }
 }

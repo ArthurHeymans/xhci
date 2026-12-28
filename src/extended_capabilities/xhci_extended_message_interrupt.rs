@@ -1,29 +1,69 @@
-//! xHCI Extended Message Interrupt Capability.
+//! xHCI Extended Message Interrupt Capability (xHCI 1.2 §7.4 / PCI MSI-X).
 
 use super::ExtendedCapability;
-use accessor::single;
-use accessor::Mapper;
+use accessor::{array, Mapper};
 use bit_field::BitField;
 use core::convert::TryInto;
 
 /// xHCI Extended Message Interrupt Capability.
-#[repr(C)]
-#[derive(Copy, Clone, Debug)]
-pub struct XhciExtendedMessageInterrupt {
-    _id: u8,
-    _next: u8,
-    /// Message Control.
-    pub control: MessageControl,
-    /// Message Upper Address.
-    pub upper_address: u32,
-    /// Table Offset and BIR.
-    pub table_offset: TableOffset,
+///
+/// Accessed a dword at a time because extended capabilities are only 4-byte aligned.
+#[derive(Debug)]
+pub struct XhciExtendedMessageInterrupt<M>
+where
+    M: Mapper,
+{
+    dwords: array::ReadWrite<u32, M>,
 }
-impl<M> From<single::ReadWrite<XhciExtendedMessageInterrupt, M>> for ExtendedCapability<M>
+impl<M> XhciExtendedMessageInterrupt<M>
 where
     M: Mapper + Clone,
 {
-    fn from(x: single::ReadWrite<XhciExtendedMessageInterrupt, M>) -> Self {
+    /// Creates an accessor to xHCI Extended Message Interrupt Capability.
+    ///
+    /// # Safety
+    ///
+    /// `base` must be the correct address to xHCI Extended Message Interrupt Capability.
+    ///
+    /// # Panics
+    ///
+    /// This method panics if `base` is not 4-byte aligned.
+    pub unsafe fn new(base: usize, mapper: M) -> Self {
+        Self {
+            dwords: array::ReadWrite::new(base, 3, mapper),
+        }
+    }
+
+    /// Reads Message Control (dword 0, bits 31:16).
+    #[must_use]
+    pub fn control(&self) -> MessageControl {
+        MessageControl((self.dwords.read_volatile_at(0) >> 16) as u16)
+    }
+
+    /// Writes Message Control (dword 0, bits 31:16) without altering Cap ID or Next.
+    pub fn set_control(&mut self, control: MessageControl) {
+        let mut word0 = self.dwords.read_volatile_at(0);
+        word0.set_bits(16..=31, u32::from(control.0));
+        self.dwords.write_volatile_at(0, word0);
+    }
+
+    /// Reads Table Offset and BIR (dword 1, `+0x04`).
+    #[must_use]
+    pub fn table_offset(&self) -> TableOffset {
+        TableOffset(self.dwords.read_volatile_at(1))
+    }
+
+    /// Reads Pending Bit Array Offset and BIR (dword 2, `+0x08`).
+    #[must_use]
+    pub fn pba_offset(&self) -> TableOffset {
+        TableOffset(self.dwords.read_volatile_at(2))
+    }
+}
+impl<M> From<XhciExtendedMessageInterrupt<M>> for ExtendedCapability<M>
+where
+    M: Mapper + Clone,
+{
+    fn from(x: XhciExtendedMessageInterrupt<M>) -> Self {
         ExtendedCapability::XhciExtendedMessageInterrupt(x)
     }
 }
@@ -48,7 +88,7 @@ impl_debug_from_methods! {
     }
 }
 
-/// Table Offset and BIR.
+/// Table or Pending Bit Array Offset and BIR.
 #[repr(transparent)]
 #[derive(Copy, Clone)]
 pub struct TableOffset(u32);

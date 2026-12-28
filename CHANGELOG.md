@@ -8,6 +8,10 @@
 - `registers::Doorbell` as an alias of `registers::doorbell::Doorbell`. ([#170])
 
 ### Changed
+- **Breaking:** `XhciLocalMemory::header` is now a method that reads the 8-byte header a dword at a time instead of a public field, with `set_local_memory_enable` updating only dword 0 and zeroing `RsvdZ` bits 31:17.
+- **Breaking:** `Debug`'s 64-bit registers (`dcerstba`, `dcerdp`, `dccp`) now use `register64::ReadWrite` with `Access64::LowHigh` for 4-byte-aligned access.
+- **Breaking:** `XhciMessageInterrupt` is now a dword-backed struct mapping only the 3, 4, 5, or 6 dwords implemented by 64-bit Address Capable and Per-Vector Masking Capable (fixing the previous padded 64-bit layout). Removed public `Internal` and `MessageAddress` types and `set_addr`/`get_addr`, replaced by `set_address`/`address`, `control`/`set_control`, `data`/`set_data`, `mask_bits`/`set_mask_bits`, and `pending_bits`.
+- **Breaking:** `XhciExtendedMessageInterrupt` and `HciExtendedPowerManagement` are now generic dword-backed structs with typed read/write accessors (`control`/`set_control`, `table_offset`, `pba_offset`; `pmc`, `pmcsr`/`set_pmcsr`, `clear_pme_status`, `pmcsr_bse`, `data`) instead of public struct fields inside `single::ReadWrite`. `set_pmcsr` forces RW1C bit 15 (`PME_Status`) to 0. `XhciExtendedMessageInterrupt` now reads Table Offset/BIR at `+0x04` and PBA Offset/BIR at `+0x08` per xHCI 1.2 §7.4.
 - `XhciSupportedProtocol::header` is now a method that reads the header a dword at a time, instead of an accessor.
 - `Registers::port_register_set` now uses per-register handlers instead of whole-structure array accesses.
 - `registers::Capability` now has read-only accessors instead of read-write ones. ([#167])

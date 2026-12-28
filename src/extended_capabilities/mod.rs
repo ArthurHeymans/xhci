@@ -187,10 +187,11 @@ where
         // SAFETY: `Iter::new` guarantees that `self.current` is the correct address.
         let h: Header = unsafe { single::ReadWrite::new(current, self.m.clone()) }.read_volatile();
 
-        self.current = if h.next() == 0 {
+        let next = h.next();
+        self.current = if next == 0 {
             None
         } else {
-            Some(current + (usize::from(h.next()) << 2))
+            current.checked_add(usize::from(next) << 2)
         };
 
         let c = unsafe { ExtendedCapability::new(current, h, self.m.clone()) };
@@ -217,7 +218,7 @@ where
     /// xHCI Supported Protocol Capability.
     XhciSupportedProtocol(XhciSupportedProtocol<M>),
     /// HCI Extended Power Management Capability.
-    HciExtendedPowerManagementCapability(single::ReadWrite<HciExtendedPowerManagement, M>),
+    HciExtendedPowerManagementCapability(HciExtendedPowerManagement<M>),
     /// xHCI Message Interrupt Capability.
     XhciMessageInterrupt(XhciMessageInterrupt<M>),
     /// xHCI Local Memory Capability.
@@ -225,7 +226,7 @@ where
     /// Debug Capability.
     Debug(Debug<M>),
     /// xHCI Extended Message Interrupt.
-    XhciExtendedMessageInterrupt(single::ReadWrite<XhciExtendedMessageInterrupt, M>),
+    XhciExtendedMessageInterrupt(XhciExtendedMessageInterrupt<M>),
 }
 impl<M> ExtendedCapability<M>
 where
@@ -241,15 +242,11 @@ where
             // SAFETY: `List::new` ensures that the all necessary conditions are fulfilled.
             Ty::UsbLegacySupport => UsbLegacySupport::new(base, m).into(),
             Ty::SupportedProtocol => XhciSupportedProtocol::new(base, m).into(),
-            Ty::ExtendedPowerManagement => {
-                single::ReadWrite::<HciExtendedPowerManagement, M>::new(base, m).into()
-            }
+            Ty::ExtendedPowerManagement => HciExtendedPowerManagement::new(base, m).into(),
             Ty::MessageInterrupt => XhciMessageInterrupt::new(base, m).into(),
             Ty::LocalMemory => XhciLocalMemory::new(base, m)?.into(),
             Ty::UsbDebugCapability => Debug::new(base, &m).into(),
-            Ty::ExtendedMessageInterrupt => {
-                single::ReadWrite::<XhciExtendedMessageInterrupt, M>::new(base, m).into()
-            }
+            Ty::ExtendedMessageInterrupt => XhciExtendedMessageInterrupt::new(base, m).into(),
         };
 
         Some(v)

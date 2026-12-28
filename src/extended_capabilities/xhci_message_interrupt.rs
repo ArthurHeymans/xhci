@@ -1,22 +1,73 @@
-//! xHCI Message Interrupt Capability.
+//! xHCI Message Interrupt Capability (xHCI 1.2 §7.5 / PCI MSI).
 
 use super::ExtendedCapability;
-use accessor::single;
-use accessor::Mapper;
+use accessor::{array, Mapper};
 use bit_field::BitField;
-use core::convert::TryFrom;
 use core::convert::TryInto;
 
+/// The four PCI MSI / xHCI §7.5 capability layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MsiLayout {
+    Addr32,
+    Addr64,
+    Addr32Pvm,
+    Addr64Pvm,
+}
+
+impl MsiLayout {
+    fn from_control(control: MessageControl) -> Self {
+        match (
+            control.bit64_address_capable(),
+            control.per_vector_masking_capable(),
+        ) {
+            (false, false) => Self::Addr32,
+            (true, false) => Self::Addr64,
+            (false, true) => Self::Addr32Pvm,
+            (true, true) => Self::Addr64Pvm,
+        }
+    }
+
+    const fn dword_len(self) -> usize {
+        match self {
+            Self::Addr32 => 3,
+            Self::Addr64 => 4,
+            Self::Addr32Pvm => 5,
+            Self::Addr64Pvm => 6,
+        }
+    }
+
+    const fn is_64bit(self) -> bool {
+        matches!(self, Self::Addr64 | Self::Addr64Pvm)
+    }
+
+    const fn data_index(self) -> usize {
+        match self {
+            Self::Addr32 | Self::Addr32Pvm => 2,
+            Self::Addr64 | Self::Addr64Pvm => 3,
+        }
+    }
+
+    const fn mask_index(self) -> Option<usize> {
+        match self {
+            Self::Addr32 | Self::Addr64 => None,
+            Self::Addr32Pvm => Some(3),
+            Self::Addr64Pvm => Some(4),
+        }
+    }
+}
+
 /// xHCI Message Interrupt Capability.
+///
+/// Registers are accessed a dword at a time because extended capabilities are
+/// only 4-byte aligned. Only dwords actually implemented by the controller
+/// (based on 64-bit Address Capable and Per-Vector Masking Capable) are mapped.
 #[derive(Debug)]
-pub enum XhciMessageInterrupt<M>
+pub struct XhciMessageInterrupt<M>
 where
     M: Mapper,
 {
-    /// xHCI Message Interrupt Capability with the 32-bit Message Address.
-    Addr32(single::ReadWrite<Internal<u32>, M>),
-    /// xHCI Message Interrupt Capability with the 64-bit Message Address.
-    Addr64(single::ReadWrite<Internal<u64>, M>),
+    dwords: array::ReadWrite<u32, M>,
+    layout: MsiLayout,
 }
 impl<M> XhciMessageInterrupt<M>
 where
@@ -30,16 +81,99 @@ where
     ///
     /// # Panics
     ///
-    /// This method panics if `base` is not aligned correctly.
+    /// This method panics if `base` is not 4-byte aligned.
     pub unsafe fn new(base: usize, mapper: M) -> Self {
-        let control: single::ReadWrite<MessageControl, M> =
-            single::ReadWrite::new(base + 2, mapper.clone());
+        let first: array::ReadOnly<u32, M> = array::ReadOnly::new(base, 1, mapper.clone());
+        let control = MessageControl((first.read_volatile_at(0) >> 16) as u16);
+        drop(first);
 
-        if control.read_volatile().bit64_address_capable() {
-            Self::Addr64(single::ReadWrite::new(base, mapper))
+        let layout = MsiLayout::from_control(control);
+        let dwords = array::ReadWrite::new(base, layout.dword_len(), mapper);
+        Self { dwords, layout }
+    }
+
+    /// Reads the Message Control register.
+    #[must_use]
+    pub fn control(&self) -> MessageControl {
+        MessageControl((self.dwords.read_volatile_at(0) >> 16) as u16)
+    }
+
+    /// Writes the Message Control register without altering Cap ID or Next.
+    pub fn set_control(&mut self, control: MessageControl) {
+        let mut word0 = self.dwords.read_volatile_at(0);
+        word0.set_bits(16..=31, u32::from(control.0));
+        self.dwords.write_volatile_at(0, word0);
+    }
+
+    /// Reads the Message Address (32-bit or 64-bit depending on capability flags).
+    #[must_use]
+    pub fn address(&self) -> u64 {
+        let lo = u64::from(self.dwords.read_volatile_at(1));
+        if self.layout.is_64bit() {
+            lo | (u64::from(self.dwords.read_volatile_at(2)) << 32)
         } else {
-            Self::Addr32(single::ReadWrite::new(base, mapper))
+            lo
         }
+    }
+
+    /// Writes the Message Address.
+    ///
+    /// # Panics
+    ///
+    /// Panics if bits `0..=1` are non-zero or if a 32-bit capability is given
+    /// an address that does not fit in `u32`.
+    pub fn set_address(&mut self, addr: u64) {
+        assert!(
+            addr.trailing_zeros() >= 2,
+            "Bits 0..=1 of the Message Address must be 0."
+        );
+        if self.layout.is_64bit() {
+            let lo = u32::try_from(addr & u64::from(u32::MAX)).unwrap();
+            let hi = u32::try_from(addr >> 32).unwrap();
+            self.dwords.write_volatile_at(1, lo);
+            self.dwords.write_volatile_at(2, hi);
+        } else {
+            let lo = u32::try_from(addr).expect("The address does not fit.");
+            self.dwords.write_volatile_at(1, lo);
+        }
+    }
+
+    /// Reads the Message Data register.
+    #[must_use]
+    pub fn data(&self) -> u16 {
+        u16::try_from(self.dwords.read_volatile_at(self.layout.data_index()) & u32::from(u16::MAX))
+            .unwrap()
+    }
+
+    /// Writes the Message Data register.
+    pub fn set_data(&mut self, data: u16) {
+        let index = self.layout.data_index();
+        let mut word = self.dwords.read_volatile_at(index);
+        word.set_bits(0..=15, u32::from(data));
+        self.dwords.write_volatile_at(index, word);
+    }
+
+    /// Reads Mask Bits when Per-Vector Masking Capable is set.
+    #[must_use]
+    pub fn mask_bits(&self) -> Option<u32> {
+        self.layout
+            .mask_index()
+            .map(|index| self.dwords.read_volatile_at(index))
+    }
+
+    /// Writes Mask Bits when Per-Vector Masking Capable is set.
+    pub fn set_mask_bits(&mut self, mask: u32) {
+        if let Some(index) = self.layout.mask_index() {
+            self.dwords.write_volatile_at(index, mask);
+        }
+    }
+
+    /// Reads Pending Bits when Per-Vector Masking Capable is set.
+    #[must_use]
+    pub fn pending_bits(&self) -> Option<u32> {
+        self.layout
+            .mask_index()
+            .map(|index| self.dwords.read_volatile_at(index + 1))
     }
 }
 impl<M> From<XhciMessageInterrupt<M>> for ExtendedCapability<M>
@@ -50,63 +184,6 @@ where
         ExtendedCapability::XhciMessageInterrupt(x)
     }
 }
-
-/// The actual structure of xHCI Message Interrupt Capability.
-#[repr(C)]
-#[derive(Copy, Clone, Debug)]
-pub struct Internal<T>
-where
-    T: MessageAddress,
-    <T as TryFrom<u64>>::Error: core::fmt::Debug,
-{
-    _id: u8,
-    _next: u8,
-    /// Message Control.
-    pub control: MessageControl,
-    address: T,
-    /// Data.
-    pub data: u16,
-    /// Mask Bits.
-    pub mask_bits: u32,
-    /// Pending Bits.
-    pub pending_bits: u32,
-}
-impl<T> Internal<T>
-where
-    T: MessageAddress,
-    <T as TryFrom<u64>>::Error: core::fmt::Debug,
-{
-    /// Sets the Message Address.
-    ///
-    /// # Panics
-    ///
-    /// This method panics if the user breaks one of the following conditions:
-    ///
-    /// - Bits `0..=1` of the address must be 0.
-    /// - The address must fit, especially if `T = u32`.
-    pub fn set_addr(&mut self, a: u64) {
-        assert!(
-            a.trailing_zeros() >= 2,
-            "Bits 0..=1 of the Message Address must be 0."
-        );
-
-        self.address = a.try_into().expect("The address does not fit.");
-    }
-
-    /// Returns the Message Address.
-    pub fn get_addr(&self) -> u64 {
-        self.address.into()
-    }
-}
-
-/// A marker trait for the Message Address.
-pub trait MessageAddress: Into<u64> + TryFrom<u64> + Copy
-where
-    <Self as TryFrom<u64>>::Error: core::fmt::Debug,
-{
-}
-impl MessageAddress for u32 {}
-impl MessageAddress for u64 {}
 
 /// Message Control.
 #[repr(transparent)]
